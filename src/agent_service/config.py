@@ -77,6 +77,36 @@ class Settings(BaseSettings):
     # calls. This value is only the safety cap for an alert that never
     # resolves: after this long the incident counts as closed anyway.
     alert_cooldown_seconds: int = 900
+    # What wakes the agent. "rules": Prometheus alert rules via Alertmanager's
+    # webhook (POST /alerts). "polling": this service's own statistical
+    # detector (services/detector.py). "both": either, whichever sees the fault
+    # first. Only the initial value — it can be switched at runtime
+    # (PUT /detector), which is how the evaluation runner compares detectors.
+    detector_mode: Literal["rules", "polling", "both"] = "rules"
+    # --- polling detector (see services/detector.py for the method) ---
+    detector_poll_seconds: float = 15  # matches Prometheus' scrape interval
+    # Consecutive anomalous polls before a signal counts as detected — the
+    # analogue of an alert rule's `for:` (3 polls ~ 30-45s, like `for: 30s`).
+    detector_confirm_polls: int = 3
+    # After the first signal is confirmed, wait this long for related signals
+    # before starting the investigation — the analogue of Alertmanager's
+    # group_wait, so one fault is one investigation, not one per symptom.
+    detector_group_wait_seconds: float = 20
+    # Consecutive fully-quiet polls before the incident is closed.
+    detector_close_polls: int = 4
+    detector_baseline_minutes: float = 30
+    # The most recent seconds are left out of the baseline (they hold the
+    # anomaly being judged) and are the "current" value.
+    detector_baseline_exclude_seconds: float = 120
+    detector_current_seconds: float = 60
+    detector_min_baseline_points: int = 20
+    # Robust z-score a deviation must reach (and an absolute minimum per
+    # signal, see detector.SIGNALS).
+    detector_z_threshold: float = 4.0
+    # Jobs the detector never judges: this service itself (its own slow
+    # /investigate calls are not an anomaly of the platform) and tooling.
+    detector_ignored_jobs: str = "agent-service,cadvisor,alertmanager,prometheus"
+
     # Append-only JSONL log of investigation events, bind-mounted from
     # vod-infra/agent-state so results survive container rebuilds.
     investigations_path: str = "/app/state/investigations.jsonl"

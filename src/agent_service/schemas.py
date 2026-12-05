@@ -78,6 +78,9 @@ class Investigation(BaseModel):
 
     investigation_id: str
     kg_enabled: bool
+    # What started it: "alertmanager" (a Prometheus alert rule) or "polling"
+    # (the agent's own detector). None on records from before detectors existed.
+    trigger: str | None = None
     alerts: list[AlertSummary]
     # Earliest `startsAt` among the alerts — when the symptom was first
     # detected by Prometheus (the "time to detect" end of the interval).

@@ -21,7 +21,13 @@ QUERY_METRICS_TOOL = {
         "job durations, or any of this project's own counters/histograms "
         "(e.g. uploads_total, catalog_entries_ingested_total, "
         "transcoding_jobs_total, transcoding_job_duration_seconds, "
-        "notifications_sent_total, up, http_server_duration_milliseconds_count)."
+        "notifications_sent_total, up, http_server_duration_milliseconds_count). "
+        "Per-container resource metrics are also available, labelled by the same "
+        "`job` as the service they belong to: container_cpu_usage_seconds_total, "
+        "container_cpu_cfs_throttled_periods_total and "
+        "container_cpu_cfs_periods_total (CPU throttling appears only for "
+        "containers with a CPU quota), container_memory_working_set_bytes and "
+        "container_oom_events_total."
     ),
     "input_schema": {
         "type": "object",

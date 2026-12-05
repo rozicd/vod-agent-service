@@ -18,6 +18,7 @@ from agent_service.schemas import (
     TokenUsage,
     ToolCallRecord,
 )
+from agent_service.services import detection_mode
 from agent_service.services.agent import parse_root_cause, run_investigation
 from agent_service.tools.window import evidence_window
 
@@ -71,6 +72,7 @@ def list_investigations(since: datetime | None = None) -> list[Investigation]:
             found[iid] = Investigation(
                 investigation_id=iid,
                 kg_enabled=record["kg_enabled"],
+                trigger=record.get("trigger"),
                 alerts=alerts,
                 alert_started_at=min(starts) if starts else None,
                 started_at=record["timestamp"],
@@ -150,31 +152,50 @@ def incident_open() -> bool:
     return _now() - last_started < timedelta(seconds=settings.alert_cooldown_seconds)
 
 
+def try_start_incident(firing: list[Alert], group_key: str, trigger: str) -> str:
+    """Start investigations for `firing` unless an incident is already open.
+    Shared by both detectors, so one fault is one incident whichever of them
+    sees it first. Returns `started`, `suppressed` or `disabled`."""
+    if not settings.alert_investigations_enabled:
+        return "disabled"
+    with _trigger_lock:
+        if incident_open():
+            return "suppressed"
+        _start(firing, group_key, trigger)
+        return "started"
+
+
+def close_incident() -> bool:
+    """Mark the open incident (if any) as resolved. Returns whether one was open."""
+    with _trigger_lock:
+        if incident_open():
+            _append("incident_closed", "-")
+            return True
+    return False
+
+
 def handle_alert_webhook(payload: AlertmanagerWebhook) -> str:
     """Decide what an Alertmanager notification means. Returns the outcome
-    (`started`/`resolved`/`disabled`/`suppressed`) — also the metric label."""
-    if not settings.alert_investigations_enabled:
+    (`started`/`resolved`/`disabled`/`suppressed`/`ignored`) — also the metric
+    label. `ignored`: the rule-based detector is switched off (detector mode
+    "polling"), so Alertmanager's notifications must not start or close anything."""
+    if not detection_mode.rules_enabled():
+        outcome = "ignored"
+    elif not settings.alert_investigations_enabled:
         outcome = "disabled"
     else:
         firing = [a for a in payload.alerts if a.status == "firing"]
         if not firing:
             outcome = "resolved"
-            with _trigger_lock:
-                if incident_open():
-                    _append("incident_closed", "-")
+            close_incident()
         else:
-            with _trigger_lock:
-                if incident_open():
-                    outcome = "suppressed"
-                else:
-                    _start(firing, payload.groupKey)
-                    outcome = "started"
+            outcome = try_start_incident(firing, payload.groupKey, trigger="alertmanager")
     _alert_notifications_total.add(1, {"outcome": outcome})
     logger.info("alert notification group=%s outcome=%s", payload.groupKey, outcome)
     return outcome
 
 
-def _start(firing: list[Alert], group_key: str) -> None:
+def _start(firing: list[Alert], group_key: str, trigger: str) -> None:
     summaries = [_summarize(a) for a in firing]
     question = build_question(summaries)
     starts = [a.startsAt for a in firing if a.startsAt]
@@ -185,6 +206,7 @@ def _start(firing: list[Alert], group_key: str) -> None:
             "started",
             investigation_id,
             kg_enabled=kg_enabled,
+            trigger=trigger,
             group_key=group_key,
             alerts=[s.model_dump(mode="json") for s in summaries],
         )

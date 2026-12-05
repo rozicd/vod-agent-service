@@ -17,11 +17,11 @@ graph integration (verified against the real running
 `knowledge-graph-service` container, not just unit-level). **Deliberately
 not built yet**, in order of what's needed next:
 
-- **Polling-based detection.** Only the Alertmanager-webhook path exists
-  (see "Alert-triggered investigations" below); no polling loop.
 - **A frontend chat panel.** No CORS middleware even (see `main.py`'s
   comment) — nothing calls this from a browser yet.
-- **Tests.** Only the alert/investigation layer is covered (`tests/`, run
+- **Deployment history tool.** Dropped on purpose: the app is never deployed anywhere,
+  so there is no deployment history to query. Four tools is the final set.
+- **Tests.** The alert/investigation layer and the polling detector are covered (`tests/`, run
   with `uv run python -m pytest`); the tool-calling loop and the three HTTP
   tools still have none — mock the three HTTP clients with `respx`,
   and mock `get_anthropic_client()`'s `.messages.create` for
@@ -66,7 +66,66 @@ text. Both variants therefore see an identical fault and identical timing.
   `alert_started_at` (Prometheus' `startsAt` — the detection moment),
   `started_at`/`finished_at`, status, answer, `root_cause`, `tool_calls`.
 - Metric: `agent_alert_notifications_total{outcome}`
-  (`started`/`resolved`/`suppressed`/`disabled`).
+  (`started`/`resolved`/`suppressed`/`disabled`/`ignored`).
+
+## Detection: rules, polling, or both (added 2026-12-05)
+
+What wakes the agent is a runtime setting (`services/detection_mode.py`),
+initial value `DETECTOR_MODE` (`rules` default), switchable with
+`PUT /detector {"mode": "rules"|"polling"|"both"}`; `GET /detector` shows the mode,
+what the polling detector is tracking and its recent detections. The
+evaluation runner sets it per run (`chaos-eval run --detector ...`) and restores it.
+
+- **`rules`** — Prometheus alert rules → Alertmanager → `POST /alerts` (above).
+- **`polling`** — `services/detector.py`, a background thread (started in
+  `main.py`'s lifespan, polls only while the mode enables it). Alertmanager
+  notifications are answered `ignored` (outcome label), so they can't start or
+  close anything.
+- **`both`** — either, whichever sees the fault first; one incident either way.
+
+Both detectors start investigations through the same function
+(`investigations.try_start_incident`) and close them through
+`close_incident`, so cooldown/incident handling, ablation variants and storage
+are identical. `Investigation.trigger` (`alertmanager` | `polling`) records
+which one woke the agent.
+
+**How the polling detector works.** Every `DETECTOR_POLL_SECONDS` (15) it runs
+one `query_range` per signal over the last 30 min: p95 latency, 5xx ratio,
+target up/down, CPU-throttling ratio and OOM kills (the last two come from
+cAdvisor), per `job`. The *current* value (median of the last 60 s) is compared
+with that series' own baseline (older than the last 120 s) via a robust z-score
+(median/MAD). A deviation must be statistically large (z ≥ 4) **and**
+practically large (per-signal absolute floor, e.g. +100 ms and 2x for latency,
++0.3 for throttling) and persist for 3 polls (the analogue of `for: 30s`).
+Confirmed signals wait 20 s for related ones (the analogue of Alertmanager's
+`group_wait`), then one investigation starts with all of them. The generated
+alert text states symptoms only ("p95 latency of X is 556 ms, well above its
+recent baseline of 24 ms") — same rule as the prompt: no causes, no scenario info.
+All thresholds are generic and `DETECTOR_*` in `config.py`; **never tune them to a
+scenario** (same rule as the alert rules).
+
+Decisions worth knowing:
+- *Baseline freezing:* while a signal is anomalous or an incident is open its
+  baseline stays at the last clean value, so a long fault doesn't become "normal".
+- *Absent means zero* for series that only exist during a fault (CPU throttling
+  appears only once a container has a quota; errors only once there are any),
+  *not enough history* (cold start, < 20 points) for latency — so a service whose
+  first minutes are slow is not flagged.
+- *Closing:* 4 consecutive fully-quiet polls close the incident; in `both` mode
+  a still-firing Prometheus alert keeps it open.
+- *Ignored jobs* (`DETECTOR_IGNORED_JOBS`): `agent-service` itself (its own long
+  `/investigate` requests are not a platform anomaly), `cadvisor`, `alertmanager`, `prometheus`.
+- *Verification without LLM cost:* with `ALERT_INVESTIGATIONS_ENABLED=false` the
+  detector still records what it would start (`outcome: disabled` in
+  `recent_detections`).
+- *Measured (2026-12-05, live):* CPU-starved `delivery-service` — polling at
+  +100 s (latency 556 ms vs 24 ms baseline *and* 68% throttling; the old 1 s
+  latency rule never fired), `HighCpuThrottling` rule at +79 s. Throttled
+  transcoding worker: polling +105 s, rule +75 s. 64 MiB memory limit (OOM-kills
+  the worker): polling +90 s, rule +30 s. Polling is slower by design (30 s
+  baseline smoothing + confirmation + group wait); its edge is faults a fixed
+  threshold misses.
+- Metrics: `agent_detector_polls_total{outcome}`, `agent_detector_detections_total{signal}`.
 
 ## LLM provider: Anthropic (switched from OpenAI on 2026-10-05)
 
@@ -132,7 +191,9 @@ handlers, `tools/registry.py` and the ablation machinery did not change.
   background runs (see "Alert-triggered investigations").
 - `src/agent_service/api/routes/` — `health.py`, `investigate.py`
   (`POST /investigate`), `alerts.py` (`POST /alerts`), `investigations.py`
-  (`GET /investigations[/{id}]`).
+  (`GET /investigations[/{id}]`), `detector.py` (`GET`/`PUT /detector`).
+- `src/agent_service/services/detector.py` — the polling detector;
+  `services/detection_mode.py` — the runtime mode switch.
 
 ## The knowledge graph tool — built, gated behind `kg_enabled`
 

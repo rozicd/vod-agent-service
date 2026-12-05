@@ -20,6 +20,12 @@ def isolated_state(tmp_path):
     settings.alert_investigations_enabled = True
     settings.alert_investigation_variants = "kg_off,kg_on"
     settings.alert_cooldown_seconds = 900
+    from agent_service.services import detection_mode
+    from agent_service.services.detector import detector
+
+    detection_mode._mode = "rules"
+    detector.reset()
+    detector.detections.clear()
     yield
     # Investigations run on a background thread pool: let any still in flight
     # finish before settings (and the temp path) are reset under them.
