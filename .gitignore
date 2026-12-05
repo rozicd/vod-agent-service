@@ -1,0 +1,17 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local env overrides — holds a real Anthropic API key, must never be committed
+.env
+
+# Test/tool caches and local assistant config
+.pytest_cache/
+.claude/
